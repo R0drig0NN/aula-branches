@@ -28,7 +28,7 @@ const state = {
   errorText: '',
   uid: null, authProblem: '', readProblem: '',
   players: new Map(), rounds: new Map(), setup: null,
-  ballots: new Map(), ballotsFresh: new Set(), ballotSubs: new Map(),
+  ballots: new Map(), ballotsFresh: new Set(), ballotSubs: new Map(), statuses: new Map(), backfilling: new Set(),
   got: { players: false, rounds: false, setup: false },
   vote: null, form: null, image: null, busy: false,
   sheetClose: null, confirmYes: null, lastFocus: null,
@@ -140,6 +140,8 @@ const roundList = () => [...state.rounds.values()].sort((a, b) => b.createdAt - 
 const openRounds = () => roundList().filter(r => r.status === 'open');
 const closedRounds = () => roundList().filter(r => r.status === 'closed');
 const currentOpenRound = () => openRounds()[0] || null;
+// Rodadas encerradas que já têm resultado (com votos secretos, quem não é admin espera o admin calcular).
+const doneRounds = () => closedRounds().filter(r => resultFor(r));
 // A rodada em andamento: "playing" (pelada rolando, contando gols) ou "open" (votação aberta).
 const currentRound = () => roundList().find(r => r.status !== 'closed') || null;
 const goalsOf = (r, pid) => (r && r.goals && r.goals[pid]) || 0;
@@ -164,9 +166,11 @@ function participantsOf(r) {
 function othersOf(r, voter) { return participantsOf(r).filter(pid => pid !== voter).map(pid => state.players.get(pid)).filter(Boolean).sort(byName); }
 function ballotState(r, pid) {
   const b = ballotsOf(r.id).get(pid);
+  const st = state.statuses.get(r.id);
+  const rated = b ? new Set(Object.keys(b.ratings).filter(x => SCORE[b.ratings[x]])) : st && st.get(pid);
   const others = participantsOf(r).filter(x => x !== pid);
-  if (!b) return { kind: 'none', missing: others.length };
-  const missing = others.filter(x => !SCORE[b.ratings[x]]).length;
+  if (!rated) return { kind: 'none', missing: others.length };
+  const missing = others.filter(x => !rated.has(x)).length;
   return { kind: missing ? 'partial' : 'done', missing };
 }
 function allDone(r) {
@@ -212,7 +216,8 @@ function computeResult(r) {
 // Resultado guardado pelo admin, ou calculado aqui a partir dos votos (rodada encerrada pelo último voto).
 function resultFor(r) {
   if (r.result && r.result.players) return r.result;
-  if (r.status === 'closed' && state.ballots.has(r.id)) return computeResult(r);
+  // Só calcula com todos os votos na mão (o admin); o aparelho de quem votou só conhece o próprio voto.
+  if (r.status === 'closed' && state.ballotsFresh.has(r.id)) return computeResult(r);
   return null;
 }
 function resultEntries(r) {
@@ -229,7 +234,7 @@ function resultEntries(r) {
   });
 }
 // A tier list da pelada: média de cada jogador em todas as rodadas encerradas (cada rodada pesa igual).
-function overallEntries(rounds = closedRounds()) {
+function overallEntries(rounds = doneRounds()) {
   const acc = new Map();
   for (const r of rounds) {
     for (const e of resultEntries(r)) {
@@ -259,7 +264,7 @@ function withBest(entries, r) {
   return entries.map(e => (top && e.id === top.id ? { ...e, tier: '00', bestVotes: top.votes } : e));
 }
 function mainEntries() {
-  const closed = closedRounds();
+  const closed = doneRounds();
   const before = closed.length > 1 ? new Map(withBest(overallEntries(closed.slice(1)), closed[1]).map(e => [e.id, e])) : null;
   return withBest(overallEntries(closed), closed[0]).map(e => {
     let move = null;
@@ -283,7 +288,7 @@ let ovrCache = { ver: -1, map: null };
 function overallRatings() {
   if (ovrCache.map && ovrCache.ver === state.ver) return ovrCache.map;
   const map = new Map();
-  const closed = closedRounds().slice().reverse(); // da mais antiga para a mais nova
+  const closed = doneRounds().slice().reverse(); // da mais antiga para a mais nova
   for (let k = 0; k < closed.length; k++) {
     const r = closed[k];
     const played = new Set(resultEntries(r).filter(e => e.n > 0).map(e => e.id));
@@ -302,7 +307,7 @@ function overallRatings() {
 }
 const ovrOf = pid => { const o = overallRatings().get(pid); return o ? o.ovr : OVR_START; };
 function lastDelta(pid) {
-  const o = overallRatings().get(pid), last = closedRounds()[0];
+  const o = overallRatings().get(pid), last = doneRounds()[0];
   return o && last && o.round === last.id ? o.delta : null;
 }
 const signed = d => (d > 0 ? `+${d}` : d < 0 ? `−${-d}` : '0');
@@ -623,7 +628,7 @@ function distBlock(entries) {
 }
 function resultBlock(r, { detail = false, eyebrow = '' } = {}) {
   const res = resultFor(r);
-  if (!res) return html`<section class="result"><div class="result-title">${eyebrow ? html`<p class="eyebrow">${eyebrow}</p>` : ''}<h2>${r.title}</h2><p class="muted">Calculando a tier list…</p></div>${emptyBoard()}</section>`;
+  if (!res) return html`<section class="result"><div class="result-title">${eyebrow ? html`<p class="eyebrow">${eyebrow}</p>` : ''}<h2>${r.title}</h2><p class="muted">${isAdmin() ? 'Calculando a tier list…' : 'Todo mundo votou! Os votos são secretos, então a tier list sai assim que o administrador abrir o site.'}</p></div>${emptyBoard()}</section>`;
   const entries = resultEntries(r);
   const rated = entries.filter(e => e.n > 0);
   const unrated = entries.filter(e => !e.n);
@@ -665,8 +670,10 @@ function viewLoading() {
 }
 
 function mainTierBlock() {
-  const closed = closedRounds();
-  if (!closed.length) return html`<section class="result"><div class="result-title"><p class="eyebrow">A tier list da pelada</p><h2>Ainda sem tier list</h2><p class="muted">Ela nasce na primeira rodada e é atualizada depois de cada uma.</p></div>${emptyBoard()}</section>`;
+  const closed = doneRounds();
+  const pending = closedRounds()[0] && !resultFor(closedRounds()[0]) ? closedRounds()[0] : null;
+  const waitNote = pending ? html`<p class="note">A ${pending.title} já terminou. Como os votos são secretos, a tier list é atualizada assim que o administrador abrir o site.</p>` : '';
+  if (!closed.length) return html`<section class="result"><div class="result-title"><p class="eyebrow">A tier list da pelada</p><h2>Ainda sem tier list</h2><p class="muted">Ela nasce na primeira rodada e é atualizada depois de cada uma.</p></div>${waitNote}${emptyBoard()}</section>`;
   const last = closed[0];
   const entries = mainEntries();
   const moved = entries.filter(e => e.move).sort(byName);
@@ -677,6 +684,7 @@ function mainTierBlock() {
         <p class="muted">Atualizada com a rodada ${last.title} · média de ${plural(closed.length, 'rodada', 'rodadas')}</p></div>
       <button type="button" class="btn" data-act="image-overall">${ICON_DL}Imagem da tier list</button>
     </div>
+    ${waitNote}
     ${board(groupRows(entries))}
     ${said.length ? html`<p class="changes"><b>O que mudou nessa rodada:</b> ${said.join(', ')}.</p>` : closed.length > 1 ? html`<p class="muted small">Ninguém mudou de tier na última rodada.</p>` : ''}
     <p class="rule"><b>OVR</b> é o overall: todo mundo começa com 70 e, a cada rodada que joga, ganha ou perde conforme a faixa em que ficou: <b>00 +3 · S +2 · A +1 · B 0 · C −1 · D −2</b>. O máximo é 99 e o mínimo é 40. Veja o de todo mundo no Elenco.</p>
@@ -750,7 +758,7 @@ function viewHistory() {
       const meta = r.status === 'playing' ? `Pelada rolando · ${plural(participantsOf(r).reduce((sum, pid) => sum + goalsOf(r, pid), 0), 'gol', 'gols')}`
         : r.status === 'open'
         ? `Votação aberta · ${participantsOf(r).filter(pid => ballotState(r, pid).kind === 'done').length} de ${participantsOf(r).length} votaram`
-        : res ? [plural(num(res.voters), 'voto', 'votos'), best[0] ? `craque: ${best[0].name}` : ''].filter(Boolean).join(' · ') : 'Calculando…';
+        : res ? [plural(num(res.voters), 'voto', 'votos'), best[0] ? `craque: ${best[0].name}` : ''].filter(Boolean).join(' · ') : 'Esperando o admin calcular';
       return html`<li><a class="round-link" href="${r.status !== 'closed' ? '#inicio' : '#rodada-' + r.id}">
         <span class="rl-date">${fmtDay(r.createdAt)}</span>
         <span class="rl-title">${r.title}</span>
@@ -1319,6 +1327,8 @@ async function deleteRound(rid) {
     const snap = await F.getDocs(F.collection(F.db, 'rounds', rid, 'ballots'));
     const b = F.writeBatch(F.db);
     snap.docs.forEach(d => b.delete(d.ref));
+    const st = await F.getDocs(F.collection(F.db, 'rounds', rid, 'status'));
+    st.docs.forEach(d => b.delete(d.ref));
     b.delete(F.doc(F.db, 'rounds', rid));
     return b.commit();
   });
@@ -1435,10 +1445,16 @@ async function submitVote() {
   const keeper = v.keeper;
   if (!keeper || !othersOf(r, m.id).some(p => p.id === keeper)) return toast('Escolha o melhor goleiro.');
   setBusy(true);
-  const res = await attempt(() => F.setDoc(F.doc(F.db, 'rounds', r.id, 'ballots', m.id), { voter: m.id, ratings, revelation, best, keeper, updatedAt: Date.now() }));
+  const res = await attempt(() => {
+    const wb = F.writeBatch(F.db);
+    wb.set(F.doc(F.db, 'rounds', r.id, 'ballots', m.id), { voter: m.id, ratings, revelation, best, keeper, updatedAt: Date.now() });
+    wb.set(F.doc(F.db, 'rounds', r.id, 'status', m.id), { voter: m.id, rated: Object.keys(ratings), updatedAt: Date.now() });
+    return wb.commit();
+  });
   if (!res.ok) { setBusy(false); return toast(writeMessage(res.error)); }
   state.vote = null;
   const b = new Map(ballotsOf(r.id)); b.set(m.id, { voter: m.id, ratings, revelation, best, keeper }); state.ballots.set(r.id, b);
+  const sts = new Map(state.statuses.get(r.id) || []); sts.set(m.id, new Set(Object.keys(ratings))); state.statuses.set(r.id, sts);
   const live = state.rounds.get(r.id);
   if (live && live.status === 'open' && allDone(live)) {
     const patch = { status: 'closed', closedAt: Date.now(), closedBy: m.id, participants: participantsOf(live) };
@@ -1599,7 +1615,7 @@ function imageForRound(rid) {
   return showImage({ title: r.title, subtitle: `${fmtDate(r.closedAt || r.createdAt)} · ${plural(num(res.voters), 'pessoa votou', 'pessoas votaram')}`, entries: resultEntries(r).filter(e => e.n), filename: `tier-list-${slug(r.title)}.png` });
 }
 function imageOverall() {
-  const closed = closedRounds(); if (!closed.length) return;
+  const closed = doneRounds(); if (!closed.length) return;
   return showImage({ title: `Depois da ${closed[0].title}`, subtitle: `Média de ${plural(closed.length, 'rodada', 'rodadas')} · ${fmtDate(closed[0].closedAt || closed[0].createdAt)}`, entries: mainEntries(), filename: `tier-list-${slug(closed[0].title)}.png` });
 }
 async function copyLink() {
@@ -1727,22 +1743,71 @@ function isConfigured() {
   const c = firebaseConfig || {};
   return [c.apiKey, c.projectId, c.appId].every(v => typeof v === 'string' && v && !v.includes('COLE_AQUI'));
 }
+const parseBallot = (id, b) => (b && b.ratings && typeof b.ratings === 'object'
+  ? { voter: id, ratings: b.ratings, revelation: typeof b.revelation === 'string' ? b.revelation : null, best: typeof b.best === 'string' ? b.best : null, keeper: typeof b.keeper === 'string' ? b.keeper : null }
+  : null);
+// Votos são secretos: só o admin lê todos; cada um lê o próprio. O andamento (quem já votou em quem,
+// sem as notas) fica nos documentos públicos rounds/{rid}/status/{jogador}.
 function syncBallotSubs() {
-  const want = new Set(roundList().filter(r => r.status === 'open' || (r.status === 'closed' && !r.result)).map(r => r.id));
-  for (const [rid, unsub] of state.ballotSubs) {
-    if (!want.has(rid)) { unsub(); state.ballotSubs.delete(rid); state.ballots.delete(rid); state.ballotsFresh.delete(rid); }
+  const admin = isAdmin(), m = me();
+  const want = new Map();
+  for (const r of roundList()) {
+    const needsBallots = r.status === 'open' || (r.status === 'closed' && !r.result);
+    if (r.status === 'open') want.set(`status:${r.id}`, r.id);
+    if (needsBallots && admin) want.set(`all:${r.id}`, r.id);
+    else if (r.status === 'open' && m) want.set(`mine:${r.id}:${m.id}`, r.id);
   }
-  for (const rid of want) {
-    if (state.ballotSubs.has(rid)) continue;
-    const unsub = F.onSnapshot(F.collection(F.db, 'rounds', rid, 'ballots'), snap => {
-      const m = new Map();
-      for (const d of snap.docs) { const b = d.data(); if (b && b.ratings && typeof b.ratings === 'object') m.set(d.id, { voter: d.id, ratings: b.ratings, revelation: typeof b.revelation === 'string' ? b.revelation : null, best: typeof b.best === 'string' ? b.best : null, keeper: typeof b.keeper === 'string' ? b.keeper : null }); }
-      state.ballots.set(rid, m); state.ver++;
-      if (!snap.metadata.fromCache) state.ballotsFresh.add(rid);
-      maybeFillResults();
-      render();
-    }, () => {});
-    state.ballotSubs.set(rid, unsub);
+  for (const [key, unsub] of state.ballotSubs) {
+    if (want.has(key)) continue;
+    unsub(); state.ballotSubs.delete(key);
+    const rid = key.split(':')[1];
+    if (key.startsWith('status:')) state.statuses.delete(rid);
+    else { state.ballots.delete(rid); state.ballotsFresh.delete(rid); }
+  }
+  for (const [key, rid] of want) {
+    if (state.ballotSubs.has(key)) continue;
+    let unsub;
+    if (key.startsWith('status:')) {
+      unsub = F.onSnapshot(F.collection(F.db, 'rounds', rid, 'status'), snap => {
+        const st = new Map();
+        for (const d of snap.docs) { const v = d.data(); if (v && Array.isArray(v.rated)) st.set(d.id, new Set(v.rated.filter(x => typeof x === 'string'))); }
+        state.statuses.set(rid, st); state.ver++;
+        render();
+      }, () => {});
+    } else if (key.startsWith('all:')) {
+      unsub = F.onSnapshot(F.collection(F.db, 'rounds', rid, 'ballots'), snap => {
+        const mm = new Map();
+        for (const d of snap.docs) { const b = parseBallot(d.id, d.data()); if (b) mm.set(d.id, b); }
+        state.ballots.set(rid, mm); state.ver++;
+        if (!snap.metadata.fromCache) state.ballotsFresh.add(rid);
+        maybeFillResults(); maybeBackfillStatus();
+        render();
+      }, () => {});
+    } else {
+      const pid = key.split(':')[2];
+      unsub = F.onSnapshot(F.doc(F.db, 'rounds', rid, 'ballots', pid), snap => {
+        const mm = new Map();
+        const b = snap.exists() ? parseBallot(pid, snap.data()) : null;
+        if (b) mm.set(pid, b);
+        state.ballots.set(rid, mm); state.ver++;
+        render();
+      }, () => {});
+    }
+    state.ballotSubs.set(key, unsub);
+  }
+}
+// Votos dados antes desta versão não têm o registro de andamento; o admin cria.
+function maybeBackfillStatus() {
+  if (!isAdmin()) return;
+  for (const r of openRounds()) {
+    const st = state.statuses.get(r.id);
+    if (!st || !state.ballotsFresh.has(r.id)) continue;
+    for (const [pid, b] of ballotsOf(r.id)) {
+      const key = r.id + ':' + pid;
+      if (st.has(pid) || state.backfilling.has(key)) continue;
+      state.backfilling.add(key);
+      attempt(() => F.setDoc(F.doc(F.db, 'rounds', r.id, 'status', pid), { voter: pid, rated: Object.keys(b.ratings), updatedAt: Date.now() }));
+    }
   }
 }
 function readFailed(e) {
@@ -1761,6 +1826,7 @@ function subscribe() {
       m.set(d.id, { id: d.id, name, photo: typeof v.photo === 'string' && v.photo.startsWith('data:image/') ? v.photo : null, owners: strList(v.owners), createdAt: num(v.createdAt) });
     }
     state.players = m; state.got.players = true; state.ver++;
+    if (state.got.rounds) syncBallotSubs();
     maybeFillResults(); render();
   }, readFailed);
   F.onSnapshot(F.collection(F.db, 'rounds'), snap => {
@@ -1788,6 +1854,7 @@ function subscribe() {
     const d = snap.exists() ? snap.data() : null;
     state.setup = d && typeof d.adminPlayer === 'string' ? { adminPlayer: d.adminPlayer } : null;
     state.got.setup = true;
+    if (state.got.rounds) syncBallotSubs();
     maybeFillResults(); render();
   }, readFailed);
 }
@@ -1816,6 +1883,7 @@ async function boot() {
   subscribe();
   authM.onAuthStateChanged(auth, user => {
     state.uid = user ? user.uid : null;
+    if (state.got.rounds) syncBallotSubs();
     if (user) state.authProblem = '';
     else authM.signInAnonymously(auth).catch(e => { state.authProblem = authMessage(e); render(); });
     maybeFillResults();

@@ -62,7 +62,7 @@ O GitHub Pages grátis só publica repositórios públicos.
 
 **Quero trocar o administrador.** No Firebase, abra **Firestore Database**, entre na coleção `config` e apague o documento `setup`. Depois, quem tocar primeiro em **Virar administrador** vira o novo admin.
 
-**Os votos são secretos?** A página nunca mostra quem votou em quem, só quantos votos de cada tier cada um recebeu. Mas os votos ficam guardados no banco, e alguém que entenda de programação conseguiria consultá-los.
+**Os votos são secretos?** Sim. Cada voto só pode ser lido por quem votou e pelo administrador; para o resto do grupo aparece só o andamento (quem já votou em quem, sem as notas). Por isso a tier list é calculada pelo aparelho do admin: se o último voto entrar com o admin fora do site, ela sai assim que ele abrir.
 
 **A senha de 4 números é segura?** Ela serve para ninguém votar no seu lugar por engano ou por brincadeira. Não use uma senha que você usa em outro lugar.
 

@@ -133,8 +133,9 @@ service cloud.firestore {
             && owns(request.resource.data.closedBy));
 
       // Um voto por jogador e por rodada, só enquanto a rodada está aberta.
+      // Voto secreto: só quem votou e o admin conseguem ler.
       match /ballots/{voter} {
-        allow read: if true;
+        allow read: if isAdmin() || owns(voter);
         allow create, update: if owns(voter)
           && get(/databases/$(database)/documents/rounds/$(rid)).data.status == 'open'
           && !get(/databases/$(database)/documents/rounds/$(rid)).data.get('absent', []).hasAny([voter])
@@ -151,6 +152,18 @@ service cloud.firestore {
           && request.resource.data.ratings.size() <= 80
           && !request.resource.data.ratings.keys().hasAny([voter])
           && request.resource.data.ratings.values().hasOnly(['S', 'A', 'B', 'C', 'D']);
+        allow delete: if isAdmin();
+      }
+
+      // Andamento público da votação: em quem cada um já votou, sem as notas.
+      match /status/{voter} {
+        allow read: if true;
+        allow create, update: if (owns(voter) || isAdmin())
+          && get(/databases/$(database)/documents/rounds/$(rid)).data.status == 'open'
+          && request.resource.data.keys().hasOnly(['voter', 'rated', 'updatedAt'])
+          && request.resource.data.voter == voter
+          && request.resource.data.rated is list
+          && request.resource.data.rated.size() <= 80;
         allow delete: if isAdmin();
       }
     }
