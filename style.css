@@ -358,3 +358,20 @@ button.fig:hover { border-color: var(--muted); }
 .ovr-delta { justify-self: start; margin: 8px 2px 0; padding: 1px 7px; border-radius: 999px; font: 700 12px/1.4 var(--font-display); letter-spacing: .03em; }
 .ovr-delta.up { background: var(--accent-soft); color: var(--accent-strong); }
 .ovr-delta.down { background: var(--note-bg); color: var(--danger); }
+
+/* Sugestão de times */
+.teams { display: grid; gap: 10px; }
+@media (min-width: 640px) { .teams { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); } }
+.team-card { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); display: grid; gap: 8px; }
+.team-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.team-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.team-player { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px; font-weight: 600; }
+.team-player span:not(.av):not(.badge) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-teams { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.seed-list { list-style: none; margin: 0; padding: 0; display: grid; border-top: 1px solid var(--line); }
+.seed-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 6px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.seed-row .admin-name { grid-column: 2; grid-row: 1; }
+.seed-tiers { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+@media (min-width: 520px) { .seed-row { grid-template-columns: 32px minmax(0, 1fr) auto; } .seed-tiers { grid-column: 3; grid-row: 1; grid-template-columns: repeat(5, 40px); } }
+.seed { appearance: none; min-height: 40px; border: 0; border-radius: 8px; background: var(--tc); color: var(--tier-ink); font: 800 18px/1 var(--font-display); cursor: pointer; opacity: .55; }
+.seed.on { opacity: 1; box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--ink); }

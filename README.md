@@ -42,6 +42,7 @@ O GitHub Pages grátis só publica repositórios públicos.
 ## No dia a dia
 
 - **Antes do jogo:** o admin toca em **Começar pelada** e desmarca quem não vai jogar.
+- **Montar os times:** com a pelada rolando, o admin toca em **Sugerir times**. O sistema monta times de 5 com a força (média na tier list) o mais parecida possível; quem sobra fica de fora para entrar no próximo. Quem nunca recebeu voto ganha a faixa que o admin escolher. **Refazer times** sorteia outra divisão justa e **Usar estes times** mostra os times para todo mundo.
 - **Durante o jogo:** o admin toca no **+** do jogador a cada gol (e no **−** se errar). Só o admin vê esses botões; todo mundo vê os gols junto da foto de cada um.
 - **Depois do jogo:** o admin toca em **Acabou! Abrir votação**.
 - **A galera:** abre o link, se cadastra (só na primeira vez) e vota. No fim do voto, cada um escolhe **o melhor do futebol**, o **melhor goleiro** e a **revelação da rodada**. O mais escolhido como melhor vira o **00**, a faixa acima do S, que só tem um jogador; goleiro e revelação aparecem nos destaques.

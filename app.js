@@ -408,6 +408,124 @@ function goalList(r, parts) {
       </div></li>`;
   })}</ul>`;
 }
+/* ---------- sugestão de times ---------- */
+// Força de cada um = média na tier list (1 a 5). Quem nunca recebeu voto usa a faixa que o admin escolher.
+const TEAM_SIZE = 5;
+function seedMap(v) {
+  const out = {};
+  if (v && typeof v === 'object') for (const [k, t] of Object.entries(v)) if (SCORE[t]) out[k] = t;
+  return out;
+}
+function strengthMap() { return new Map(overallEntries().map(e => [e.id, e.avg])); }
+function shuffled(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+const teamKey = teams => teams.map(t => t.slice().sort().join(',')).sort().join('|');
+// Divide em times de 5 (ou 2 times iguais, se tiver menos de 10) com somas de força o mais parecidas possível.
+// Cada chamada sorteia de novo entre as divisões quase tão justas quanto a melhor, para o "Refazer" variar.
+function balanceTeams(ids, value, avoidKey) {
+  const n = ids.length;
+  let size = TEAM_SIZE, k = Math.floor(n / TEAM_SIZE);
+  if (k < 2) { k = 2; size = Math.floor(n / 2); }
+  if (size < 1) return null;
+  const spread = teams => { const sums = teams.map(t => t.reduce((x, id) => x + value(id), 0)); return Math.max(...sums) - Math.min(...sums); };
+  const pool = [];
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const order = shuffled(ids);
+    const bench = order.slice(k * size);
+    const jitter = new Map(order.slice(0, k * size).map(id => [id, value(id) + Math.random() * 0.4]));
+    const on = [...jitter.keys()].sort((a, b) => jitter.get(b) - jitter.get(a));
+    const teams = Array.from({ length: k }, () => []);
+    const sum = t => t.reduce((x, id) => x + value(id), 0);
+    for (const id of on) teams.filter(t => t.length < size).sort((a, b) => sum(a) - sum(b))[0].push(id);
+    for (let pass = 0, improved = true; improved && pass < 30; pass++) {
+      improved = false;
+      for (let a = 0; a < k; a++) for (let b = a + 1; b < k; b++) for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) {
+        const before = spread(teams);
+        [teams[a][i], teams[b][j]] = [teams[b][j], teams[a][i]];
+        if (spread(teams) < before - 1e-9) improved = true;
+        else [teams[a][i], teams[b][j]] = [teams[b][j], teams[a][i]];
+      }
+    }
+    pool.push({ teams, bench, spread: spread(teams) });
+  }
+  const best = Math.min(...pool.map(p => p.spread));
+  const fair = pool.filter(p => p.spread <= best + 0.5);
+  const fresh = fair.filter(p => teamKey(p.teams) !== avoidKey);
+  const pick = (fresh.length ? fresh : fair)[Math.floor(Math.random() * (fresh.length ? fresh : fair).length)];
+  return { ...pick, key: teamKey(pick.teams) };
+}
+function teamValueFn(strengths, seeds) {
+  return id => (strengths.has(id) ? strengths.get(id) : SCORE[seeds[id]] || 3);
+}
+function teamsView(teams, bench, value, seeds, showTier = true) {
+  const tierOf = id => (seeds[id] && !strengthMap().has(id) ? seeds[id] : tierFor(value(id)));
+  const row = id => { const p = state.players.get(id); if (!p) return ''; return html`<li class="team-player">${avatar(p, 'sm')}<span>${p.name}</span>${showTier ? html`<span class="badge mini" style="${tierVar(tierOf(id))}">${tierOf(id)}</span>` : ''}</li>`; };
+  return html`<div class="teams">${teams.map((t, i) => {
+    const live = t.filter(id => state.players.has(id));
+    const avg = live.length ? live.reduce((x, id) => x + value(id), 0) / live.length : 0;
+    return html`<section class="team-card"><div class="team-head"><h3>Time ${i + 1}</h3><span class="muted small">força média ${fmtAvg(avg)}</span></div><ul class="team-list">${live.map(row)}</ul></section>`;
+  })}</div>
+  ${bench.filter(id => state.players.has(id)).length ? html`<p class="muted small"><b>Ficam de fora e entram no próximo:</b> ${bench.filter(id => state.players.has(id)).map(id => state.players.get(id).name).join(', ')}.</p>` : ''}`;
+}
+function savedTeamsBlock(r) {
+  if (!r.teams || !r.teams.length) return '';
+  return html`<div class="saved-teams"><h3>Times de hoje</h3>${teamsView(r.teams, r.bench, teamValueFn(strengthMap(), r.seeds), r.seeds, isAdmin())}</div>`;
+}
+function openTeamsSheet(rid) {
+  const r = state.rounds.get(rid);
+  if (!r || r.status === 'closed' || !isAdmin()) return;
+  const parts = participantsOf(r);
+  if (parts.length < 4) return toast('Precisa de pelo menos 4 jogadores marcados como "Jogou".');
+  const prev = state.teamDraft && state.teamDraft.rid === rid ? state.teamDraft : null;
+  state.teamDraft = { rid, seeds: { ...r.seeds, ...(prev ? prev.seeds : {}) }, result: null };
+  const strengths = strengthMap();
+  state.teamDraft.askSeeds = parts.some(pid => !strengths.has(pid) && !state.teamDraft.seeds[pid]);
+  renderTeamsSheet();
+}
+function renderTeamsSheet() {
+  const d = state.teamDraft; if (!d) return;
+  const r = state.rounds.get(d.rid); if (!r) return closeSheet();
+  const parts = participantsOf(r);
+  const strengths = strengthMap();
+  const newbies = parts.filter(pid => !strengths.has(pid)).map(pid => state.players.get(pid)).filter(Boolean).sort(byName);
+  const missing = newbies.filter(p => !d.seeds[p.id]);
+  if (missing.length || d.askSeeds) {
+    openSheet(html`<h2 id="sheetTitle">Jogando pela primeira vez</h2>
+      <p class="muted">${plural(newbies.length, 'jogador ainda não tem', 'jogadores ainda não têm')} média na tier list. Em que faixa você coloca cada um, só para montar os times?</p>
+      <ul class="seed-list">${newbies.map(p => html`<li class="seed-row">${avatar(p, 'sm')}<span class="admin-name">${p.name}</span><div class="seed-tiers">${TIERS.map(t => html`<button type="button" class="seed ${d.seeds[p.id] === t.k ? 'on' : ''}" style="${tierVar(t.k)}" data-act="seed-tier" data-pid="${p.id}" data-tier="${t.k}" aria-pressed="${d.seeds[p.id] === t.k ? 'true' : 'false'}" aria-label="${p.name}: ${t.k}">${t.k}</button>`)}</div></li>`)}</ul>
+      <div class="sheet-actions"><button type="button" class="btn ghost" data-act="close-sheet">Cancelar</button><button type="button" class="btn primary" data-act="teams-build" ${missing.length ? raw('disabled') : ''}>${missing.length ? `Falta${missing.length > 1 ? 'm' : ''} ${missing.length}` : 'Montar times'}</button></div>`);
+    return;
+  }
+  const value = teamValueFn(strengths, d.seeds);
+  if (!d.result) {
+    d.result = balanceTeams(parts, value, d.lastKey);
+    d.same = !!(d.result && d.lastKey && d.result.key === d.lastKey);
+  }
+  if (!d.result) return closeSheet();
+  d.lastKey = d.result.key;
+  const sums = d.result.teams.map(t => t.reduce((x, id) => x + value(id), 0) / t.length);
+  const gap = Math.max(...sums) - Math.min(...sums);
+  openSheet(html`<h2 id="sheetTitle">Times sugeridos</h2>
+    <p class="muted">Pela média de cada um na tier list${newbies.length ? ', com a faixa que você deu aos novatos' : ''}. Diferença entre o time mais forte e o mais fraco: ${fmtAvg(gap)} de média.</p>
+    ${teamsView(d.result.teams, d.result.bench, value, d.seeds)}
+    ${d.same ? html`<p class="note">Com esses jogadores, essa é a única divisão equilibrada. Os outros jeitos deixariam um time bem mais forte.</p>` : ''}
+    <div class="sheet-actions">${newbies.length ? html`<button type="button" class="link" data-act="teams-seeds">Mudar faixa dos novatos</button><span class="spacer"></span>` : ''}<button type="button" class="btn ghost" data-act="close-sheet">Fechar</button><button type="button" class="btn" data-act="teams-redo">Refazer times</button><button type="button" class="btn primary" data-act="teams-save">Usar estes times</button></div>`);
+}
+async function saveTeams() {
+  const d = state.teamDraft; if (!d || !d.result || !isAdmin()) return;
+  const teams = {};
+  d.result.teams.forEach((t, i) => { teams['t' + (i + 1)] = t; });
+  setBusy(true);
+  const res = await attempt(() => F.updateDoc(F.doc(F.db, 'rounds', d.rid), { teams, bench: d.result.bench, seeds: d.seeds }));
+  setBusy(false);
+  if (!res.ok) return toast(writeMessage(res.error));
+  closeSheet();
+  toast('Times salvos. Todo mundo já vê no site.');
+}
+
 function playingCard(r) {
   const parts = participantsOf(r).map(pid => state.players.get(pid)).filter(Boolean);
   const total = parts.reduce((sum, p) => sum + goalsOf(r, p.id), 0);
@@ -419,7 +537,8 @@ function playingCard(r) {
       <p class="muted"><span class="count">${plural(total, 'gol', 'gols')}</span> até agora. ${admin ? 'Toque no + quando alguém fizer gol.' : 'A votação abre quando o jogo acabar.'}</p>
     </div>
     ${admin ? goalList(r, parts) : html`<ul class="who">${parts.map(p => whoItem(p, null, goalsOf(r, p.id)))}</ul>`}
-    ${admin ? html`<div class="actions"><button type="button" class="btn primary big" data-act="start-voting" data-rid="${r.id}">Acabou! Abrir votação</button><a class="btn small ghost" href="#admin">Quem jogou</a></div>`
+    ${savedTeamsBlock(r)}
+    ${admin ? html`<div class="actions"><button type="button" class="btn" data-act="suggest-teams" data-rid="${r.id}">${r.teams.length ? 'Sortear de novo' : 'Sugerir times'}</button><button type="button" class="btn primary big" data-act="start-voting" data-rid="${r.id}">Acabou! Abrir votação</button><a class="btn small ghost" href="#admin">Quem jogou</a></div>`
       : me() ? '' : html`<div class="mine-status"><p>Vai votar depois do jogo? Já deixa seu cadastro pronto.</p>${joinActions()}</div>`}
   </section>`;
 }
@@ -792,7 +911,8 @@ function adminRoundSection() {
     return html`<section class="card">
       <div class="round-head"><span class="pill"><i class="dot"></i>Pelada rolando</span><h2>${r.title}</h2><p class="muted">Toque no + quando alguém fizer gol. Só você vê esses botões; a galera vê os gols junto da foto.</p></div>
       ${goalList(r, parts)}
-      <div class="actions"><button type="button" class="btn primary big" data-act="start-voting" data-rid="${r.id}">Acabou! Abrir votação</button></div>
+      ${savedTeamsBlock(r)}
+      <div class="actions"><button type="button" class="btn" data-act="suggest-teams" data-rid="${r.id}">${r.teams.length ? 'Sortear de novo' : 'Sugerir times'}</button><button type="button" class="btn primary big" data-act="start-voting" data-rid="${r.id}">Acabou! Abrir votação</button></div>
       <h3>Quem jogou</h3>
       <ul class="admin-list">${playerList().map(p => html`<li class="admin-row">${avatar(p)}<span class="admin-name">${p.name}</span><span class="admin-sub">${r.absent.includes(p.id) ? 'Não jogou' : plural(goalsOf(r, p.id), 'gol', 'gols')}</span>${playedSwitch(r, p)}</li>`)}</ul>
       ${out.length ? '' : html`<p class="muted small">Quem se cadastrar agora entra na rodada.</p>`}
@@ -1494,7 +1614,7 @@ async function copyLink() {
 
 /* ---------- eventos ---------- */
 // Ações que gravam no banco esperam a gravação anterior terminar.
-const WRITE_ACTS = new Set(['start-voting', 'become-admin', 'close-round', 'reopen-round', 'delete-round', 'admin-unlink', 'admin-remove', 'leave-device', 'submit-vote', 'confirm-yes', 'image', 'image-overall']);
+const WRITE_ACTS = new Set(['teams-save', 'start-voting', 'become-admin', 'close-round', 'reopen-round', 'delete-round', 'admin-unlink', 'admin-remove', 'leave-device', 'submit-vote', 'confirm-yes', 'image', 'image-overall']);
 function onClick(e) {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
@@ -1513,6 +1633,12 @@ function onClick(e) {
     case 'new-round': openRoundSheet(); break;
     case 'close-round': closeRoundAdmin(rid); break;
     case 'start-voting': startVoting(rid); break;
+    case 'suggest-teams': openTeamsSheet(rid); break;
+    case 'seed-tier': if (state.teamDraft) { state.teamDraft.seeds[pid] = el.dataset.tier; state.teamDraft.result = null; renderTeamsSheet(); } break;
+    case 'teams-build': if (state.teamDraft) { state.teamDraft.askSeeds = false; state.teamDraft.result = null; renderTeamsSheet(); } break;
+    case 'teams-seeds': if (state.teamDraft) { state.teamDraft.askSeeds = true; renderTeamsSheet(); } break;
+    case 'teams-redo': if (state.teamDraft) { state.teamDraft.result = null; renderTeamsSheet(); } break;
+    case 'teams-save': saveTeams(); break;
     case 'goal-plus': changeGoal(rid, pid, 1); break;
     case 'goal-minus': changeGoal(rid, pid, -1); break;
     case 'reopen-round': reopenRound(rid); break;
@@ -1648,6 +1774,9 @@ function subscribe() {
         goals: goalsMap(v.goals),
         createdAt: num(v.createdAt), closedAt: num(v.closedAt),
         absent: strList(v.absent),
+        teams: v.teams && typeof v.teams === 'object' ? Object.keys(v.teams).sort().map(k => strList(v.teams[k])).filter(t => t.length) : [],
+        bench: strList(v.bench),
+        seeds: seedMap(v.seeds),
         participants: Array.isArray(v.participants) ? strList(v.participants) : null,
         result: v.result && typeof v.result === 'object' && v.result.players && typeof v.result.players === 'object' ? v.result : null,
       });
